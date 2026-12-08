@@ -1,7 +1,7 @@
 import random
 import time
 
-from PySide6.QtCore import QPoint, QRect, Qt, QTimer
+from PySide6.QtCore import QPoint, QRect, Qt, QTimer, Signal
 from PySide6.QtGui import (
     QColor,
     QCursor,
@@ -11,7 +11,7 @@ from PySide6.QtGui import (
     QPainter,
     QPainterPath,
 )
-from PySide6.QtWidgets import QApplication, QWidget
+from PySide6.QtWidgets import QWidget
 
 import win32_utils
 from behavior import Cat
@@ -22,7 +22,9 @@ GRAB_MOVE_THRESHOLD = 6  # px of movement before a press becomes a drag
 
 
 class CatOverlay(QWidget):
-    def __init__(self, sprite_mgr):
+    closed = Signal()
+
+    def __init__(self, sprite_mgr, start_x_offset=0):
         super().__init__()
         self.sprite_mgr = sprite_mgr
 
@@ -38,7 +40,7 @@ class CatOverlay(QWidget):
         self.setAttribute(Qt.WA_AlwaysStackOnTop, True)
 
         screen_geo = self._primary_available_geometry()
-        start_x = screen_geo.left() + screen_geo.width() // 2
+        start_x = screen_geo.left() + screen_geo.width() // 2 + start_x_offset
         start_y = screen_geo.bottom()
         self.cat = Cat(start_x, start_y)
 
@@ -153,7 +155,7 @@ class CatOverlay(QWidget):
     # -- mouse interaction ------------------------------------------------
     def mousePressEvent(self, event):
         if event.button() == Qt.RightButton:
-            QApplication.instance().quit()
+            self.close()
             return
         if event.button() != Qt.LeftButton:
             return
@@ -187,3 +189,9 @@ class CatOverlay(QWidget):
             self.cat.on_click()
         self._dragging = False
         self._press_global = None
+
+    # -- lifecycle ------------------------------------------------
+    def closeEvent(self, event):
+        self.timer.stop()
+        self.closed.emit()
+        super().closeEvent(event)

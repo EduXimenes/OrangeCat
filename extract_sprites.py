@@ -1,6 +1,17 @@
 """
-Extract animation frames from sprite-cat.png (8x8 grid) into clean,
+Extract animation frames from a cat sprite sheet (8x8 grid) into clean,
 transparent PNG frames + an animations.json manifest for the desktop pet app.
+
+Two cleanup passes matter here:
+
+1. Alpha remap: each cell's background is a soft, low-alpha vignette (not a
+   hard edge), so values are stretched/clipped between ALPHA_LOW/ALPHA_HIGH
+   to turn that into a crisp cutout instead of a visible haze.
+2. Largest-connected-component keep: adjacent rows in the sheet aren't
+   perfectly isolated -- a cell can pick up a disconnected fragment bleeding
+   in from the row above/below (showing up as a stray blob of "dirt" floating
+   near the top of a frame). Only the largest connected blob of opaque pixels
+   per cell is kept; everything else is zeroed out.
 
 Every animation is written onto the SAME fixed canvas size, with its content
 bottom-aligned to the same ground row. That matters for two things in the
@@ -13,9 +24,8 @@ import os
 
 import numpy as np
 from PIL import Image
+from scipy import ndimage
 
-SRC = "sprite-cat.png"
-OUT_DIR = "frames"
 GRID_COLS = 8
 GRID_ROWS = 8
 
@@ -34,6 +44,7 @@ ROW_INFO = [
 ALPHA_LOW = 95
 ALPHA_HIGH = 215
 PAD_X = 6
+CONNECTIVITY = ndimage.generate_binary_structure(2, 2)  # 8-connectivity
 
 
 def clean_alpha(alpha: np.ndarray) -> np.ndarray:
@@ -42,14 +53,30 @@ def clean_alpha(alpha: np.ndarray) -> np.ndarray:
     return np.clip(a, 0, 255).astype(np.uint8)
 
 
-def main():
-    os.makedirs(OUT_DIR, exist_ok=True)
-    im = Image.open(SRC).convert("RGBA")
+def keep_largest_component(cell: np.ndarray) -> np.ndarray:
+    """Zero out every blob of opaque pixels except the largest one, to drop
+    disconnected bleed-through/dirt fragments from neighboring cells."""
+    mask = cell[:, :, 3] > 10
+    if not mask.any():
+        return cell
+    labeled, n = ndimage.label(mask, structure=CONNECTIVITY)
+    if n <= 1:
+        return cell
+    sizes = ndimage.sum(mask, labeled, index=range(1, n + 1))
+    largest_label = int(np.argmax(sizes)) + 1
+    cell = cell.copy()
+    cell[labeled != largest_label, 3] = 0
+    return cell
+
+
+def extract(src: str, out_dir: str):
+    os.makedirs(out_dir, exist_ok=True)
+    im = Image.open(src).convert("RGBA")
     arr = np.array(im)
     h, w, _ = arr.shape
     cell_w = w // GRID_COLS
     cell_h = h // GRID_ROWS
-    print(f"Sheet {w}x{h}, cell {cell_w}x{cell_h}")
+    print(f"[{src}] Sheet {w}x{h}, cell {cell_w}x{cell_h}")
 
     # -- pass 1: clean alpha + figure out each animation's own content box ---
     rows_cells = {}
@@ -63,6 +90,7 @@ def main():
             x1 = x0 + cell_w
             cell = arr[y0:y1, x0:x1, :].copy()
             cell[:, :, 3] = clean_alpha(cell[:, :, 3])
+            cell = keep_largest_component(cell)
             cells.append(cell)
         rows_cells[name] = cells
 
@@ -116,7 +144,7 @@ def main():
 
             out_im = Image.fromarray(canvas, mode="RGBA")
             fname = f"{name}_{col}.png"
-            out_im.save(os.path.join(OUT_DIR, fname))
+            out_im.save(os.path.join(out_dir, fname))
             frame_files.append(fname)
 
         manifest[name] = {
@@ -127,10 +155,11 @@ def main():
         }
         print(f"Row {row} -> '{name}': y_off={y_off}, {len(frame_files)} frames")
 
-    with open(os.path.join(OUT_DIR, "animations.json"), "w") as f:
+    with open(os.path.join(out_dir, "animations.json"), "w") as f:
         json.dump(manifest, f, indent=2)
-    print("Wrote", os.path.join(OUT_DIR, "animations.json"))
+    print("Wrote", os.path.join(out_dir, "animations.json"))
 
 
 if __name__ == "__main__":
-    main()
+    extract("sprite-cat.png", os.path.join("frames", "orange"))
+    extract("black-cat.png", os.path.join("frames", "black"))

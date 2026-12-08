@@ -138,16 +138,26 @@ class Cat:
             self._enter(IDLE)
             self._idle_wait = random.uniform(IDLE_WAIT_MIN, IDLE_WAIT_MAX)
 
-    def _pick_edge_biased_x(self, left, right):
+    def _pick_edge_biased_x(self, left, right, current_x):
         """Cats love hanging around the edges of a room -- bias target spots
         toward the left/right margins of the screen more often than dead
-        center."""
+        center. Always a real trip across a good chunk of the screen though:
+        if that lands too close to where the cat already is (e.g. it's
+        already camped on that same edge), send it to the far side instead,
+        so "running" never looks like a tiny shuffle in place."""
         width = max(1.0, right - left)
+        left_zone = (left + 15, left + width * 0.18)
+        right_zone = (right - width * 0.18, right - 15)
         if random.random() < 0.65:
-            if random.random() < 0.5:
-                return random.uniform(left + 15, left + width * 0.18)
-            return random.uniform(right - width * 0.18, right - 15)
-        return random.uniform(left + width * 0.25, right - width * 0.25)
+            zone = left_zone if random.random() < 0.5 else right_zone
+        else:
+            zone = (left + width * 0.25, right - width * 0.25)
+        target = random.uniform(*zone)
+
+        min_travel = width * 0.25
+        if abs(target - current_x) < min_travel:
+            target = random.uniform(*right_zone) if current_x < (left + right) / 2 else random.uniform(*left_zone)
+        return target
 
     def on_click(self):
         if self.state in (DRAGGED, FALLING):
@@ -219,6 +229,14 @@ class Cat:
         }
         dispatch[self.state](dt, cursor_x, cursor_y, bounds, sprite_mgr)
 
+        # A single step (run/chase speed * dt) can carry x slightly past the
+        # bound before the *next* tick's pre-dispatch clamp catches it -- left
+        # unclamped here, that shows up as the cat twitching at the very edge
+        # of the screen forever while chasing an unreachable off-screen
+        # target instead of settling. Clamp again after movement so the
+        # position used for rendering this frame is always on-screen.
+        self.x = max(left, min(right, self.x))
+
     # -- per-state behaviors ----------------------------------------------
     def _advance_frame(self, dt, sprite_mgr, loop):
         fps = ANIM_FPS.get(self.anim, 8)
@@ -267,7 +285,7 @@ class Cat:
         left, right, ground_y = bounds
         seq = list(random.choices(ACTION_SETS, weights=ACTION_SET_WEIGHTS, k=1)[0])
         if any(s in (WALK, RUN) for s in seq):
-            self.target_x = self._pick_edge_biased_x(left, right)
+            self.target_x = self._pick_edge_biased_x(left, right, self.x)
         self._queue = seq
         self._advance_queue()
 
